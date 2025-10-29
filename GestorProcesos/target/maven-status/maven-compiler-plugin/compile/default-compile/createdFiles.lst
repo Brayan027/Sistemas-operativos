@@ -1,0 +1,11 @@
+Modelo\GestorProceso.class
+Modelo\ListaProceso.class
+Modelo\Proceso.class
+Controlador\ControladorVista.class
+Modelo\Main.class
+Vista\Vista.class
+Modelo\conexion.class
+Modelo\tablaProceso.class
+Modelo\conexion$Conexion.class
+Servidor\ApiServer.class
+Modelo\ProcesoResource.class

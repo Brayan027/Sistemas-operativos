@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Visor de Catálogos y Registros</title>
+  <style>
+    body { font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; margin: 20px; background:#f6f7fb; color:#111827; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+    h1 { font-size:20px; margin:0; }
+    .card { background:white; border-radius:12px; padding:16px; box-shadow:0 6px 18px rgba(21,30,50,0.06); }
+    select, input[type="text"], button { padding:8px 10px; border-radius:8px; border:1px solid #e6e9ef; font-size:14px; }
+    .controls { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+    table { width:100%; border-collapse:collapse; margin-top:8px; }
+    th, td { text-align:left; padding:8px 10px; border-bottom:1px solid #eef1f6; font-size:13px; }
+    th { background:#fbfdff; position:sticky; top:0; z-index:1; cursor:pointer; user-select:none; }
+    .muted { color:#6b7280; font-size:13px; }
+    .spinner { display:inline-block; width:18px; height:18px; border:3px solid #e6e9ef; border-top-color:#0ea5a4; border-radius:50%; animation:spin 1s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .table-wrap { overflow:auto; max-height:520px; }
+    .actions { display:flex; gap:8px; align-items:center; }
+    .msg { margin-top:8px; color:#ef4444; }
+    .success { color:#16a34a; }
+    .small { font-size:12px; color:#374151; }
+    .csv-btn { background:#0ea5a4; color:white; border:none; cursor:pointer; }
+    .csv-btn:disabled { opacity:0.6; cursor:default; }
+    .no-data { padding:20px; text-align:center; color:#6b7280; }
+    @media (max-width:600px){ header{flex-direction:column;align-items:flex-start} }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Visor de Catálogos — Procesos</h1>
+      <div class="small">Selecciona un catálogo para ver sus registros.</div>
+    </div>
+    <div class="small muted">API: <code>/api/catalogos</code> · <code>/api/catalogos/:nombre</code></div>
+  </header>
+
+  <div class="card">
+    <div class="controls">
+      <label for="catalogSelect" class="small muted">Catálogo:</label>
+      <select id="catalogSelect"><option value="">— Cargando —</option></select>
+
+      <label for="filter" class="small muted">Buscar:</label>
+      <input id="filter" type="text" placeholder="Filtro (nombre, usuario, descripción, pid...)" />
+
+      <label for="quantum" class="small muted">Quantum (ms):</label>
+      <input id="quantum" type="number" min="10" max="2000" value="200" style="width:80px" />
+
+      <div class="actions" style="margin-left:auto">
+        <button id="startSimBtn" class="csv-btn" style="background:#6366f1">Iniciar Simulación</button>
+        <button id="pauseSimBtn" class="csv-btn" style="background:#f59e42;display:none">Pausar</button>
+        <button id="reloadBtn" title="Recargar catálogos">Recargar</button>
+        <button id="downloadCsv" class="csv-btn" disabled>Descargar CSV</button>
+      </div>
+    </div>
+
+    <div id="status" class="small muted">Estado: <span id="statusText">sin datos</span></div>
+
+    <div class="table-wrap" id="tableWrap">
+      <table id="recordsTable" aria-describedby="status">
+        <thead id="tableHead"><tr></tr></thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+
+    <div id="message" class="msg" role="status" aria-live="polite"></div>
+  </div>
+
+  <script>
+  // --- Configurable: base API path (ajusta si tu API está en otro host/puerto) ---
+  const API_BASE = 'http://localhost:8081'; // Usar backend local en puerto 8081
+
+    const catalogSelect = document.getElementById('catalogSelect');
+    const filterInput = document.getElementById('filter');
+    const statusText = document.getElementById('statusText');
+    const messageEl = document.getElementById('message');
+    const tableHead = document.getElementById('tableHead').querySelector('tr');
+    const tableBody = document.getElementById('tableBody');
+    const reloadBtn = document.getElementById('reloadBtn');
+    const downloadCsv = document.getElementById('downloadCsv');
+
+    let currentRecords = [];
+    let currentSort = { key: null, dir: 1 };
+
+    function setStatus(text, isError = false) {
+      statusText.textContent = text;
+      messageEl.textContent = isError ? text : '';
+      messageEl.className = isError ? 'msg' : 'msg success';
+    }
+
+    function showSpinnerInSelect() {
+      catalogSelect.innerHTML = '<option value="">Cargando...</option>';
+    }
+
+    async function fetchCatalogs() {
+      showSpinnerInSelect();
+      setStatus('Cargando catálogos...');
+      try {
+        const res = await fetch(API_BASE + '/api/catalogos');
+        if (!res.ok) throw new Error('Respuesta HTTP ' + res.status);
+        const text = await res.text();
+        // Parsear XML
+        const parser = new DOMParser();
+        const xml = parser.parseFromString(text, 'application/xml');
+        const catalogos = xml.getElementsByTagName('catalogo');
+        let names = [];
+        for (let i = 0; i < catalogos.length; i++) {
+          // Puede ser <nombre> o <catalogo>
+          let nombre = catalogos[i].getElementsByTagName('nombre')[0];
+          if (nombre) {
+            names.push(nombre.textContent);
+          } else if (catalogos[i].textContent) {
+            names.push(catalogos[i].textContent.trim());
+          }
+        }
+        names = [...new Set(names)].sort((a,b)=> a.localeCompare(b, undefined, {sensitivity:'base'}));
+        populateCatalogSelect(names);
+        setStatus('Catálogos cargados.');
+      } catch (err) {
+        console.error(err);
+        catalogSelect.innerHTML = '<option value="">— error cargando —</option>';
+        setStatus('Error cargando catálogos. Revisa la API en /api/catalogos', true);
+      }
+    }
+
+    function populateCatalogSelect(names) {
+      if (!Array.isArray(names) || names.length === 0) {
+        catalogSelect.innerHTML = '<option value="">— sin catálogos —</option>';
+        return;
+      }
+      catalogSelect.innerHTML = '<option value="">— Seleccione un catálogo —</option>' +
+        names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+    }
+
+    function escapeHtml(s) {
+      return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+    }
+
+    async function fetchRecordsForCatalog(name) {
+      if (!name) {
+        clearTable();
+        setStatus('sin datos');
+        downloadCsv.disabled = true;
+        return;
+      }
+      setStatus('Cargando registros del catálogo: ' + name + ' ...');
+      tableHead.innerHTML = '';
+      tableBody.innerHTML = '';
+      try {
+        const url = API_BASE + '/api/catalogos/' + encodeURIComponent(name);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('Respuesta HTTP ' + res.status);
+        const text = await res.text();
+        // Parsear XML
+        const parser = new DOMParser();
+        const xml = parser.parseFromString(text, 'application/xml');
+        const procesos = xml.getElementsByTagName('proceso');
+        let records = [];
+        for (let i = 0; i < procesos.length; i++) {
+          let obj = {};
+          for (let child of procesos[i].children) {
+            obj[child.tagName] = child.textContent;
+          }
+          records.push(obj);
+        }
+        currentRecords = records;
+        renderTable(currentRecords);
+        setStatus('Registros cargados: ' + currentRecords.length);
+        downloadCsv.disabled = currentRecords.length === 0;
+      } catch (err) {
+        console.error(err);
+        setStatus('Error obteniendo registros. Revisa la API en ' + '/api/catalogos/' + name, true);
+        clearTable();
+        downloadCsv.disabled = true;
+      }
+    }
+
+    function clearTable() {
+      tableHead.innerHTML = '';
+      tableBody.innerHTML = '';
+      currentRecords = [];
+    }
+
+    function renderTable(records) {
+      tableBody.innerHTML = '';
+      if (!records || records.length === 0) {
+        tableHead.innerHTML = '<tr><th>No hay registros</th></tr>';
+        return;
+      }
+      // determinar columnas por keys del primer objeto (mantener orden común)
+      const cols = Object.keys(records.reduce((acc, r) => Object.assign(acc, r), {}));
+      // construir encabezado con capacidad de ordenar
+      tableHead.innerHTML = '';
+      cols.forEach(col => {
+        const th = document.createElement('th');
+        th.textContent = col;
+        th.dataset.key = col;
+        th.title = 'Ordenar por ' + col;
+        th.addEventListener('click', () => sortByColumn(col));
+        tableHead.appendChild(th);
+      });
+
+      // aplicar filtro
+      const q = filterInput.value.trim().toLowerCase();
+      const filtered = records.filter(r => {
+        if (!q) return true;
+        return Object.values(r).some(v => String(v).toLowerCase().includes(q));
+      });
+
+      // rellenar filas
+      for (const row of filtered) {
+        const tr = document.createElement('tr');
+        for (const col of cols) {
+          const td = document.createElement('td');
+          let v = row[col];
+          // dejar valores nulos vacíos
+          if (v === null || v === undefined) v = '';
+          td.textContent = String(v);
+          tr.appendChild(td);
+        }
+        tableBody.appendChild(tr);
+      }
+    }
+
+    function sortByColumn(key) {
+      if (currentSort.key === key) currentSort.dir = -currentSort.dir; else { currentSort.key = key; currentSort.dir = 1; }
+      currentRecords.sort((a,b) => {
+        const va = a[key] ?? '';
+        const vb = b[key] ?? '';
+        // intentar comparar como número (adaptando comas)
+        const na = parseNumberLike(va);
+        const nb = parseNumberLike(vb);
+        if (!isNaN(na) && !isNaN(nb)) {
+          return (na - nb) * currentSort.dir;
+        }
+        return String(va).localeCompare(String(vb), undefined, {sensitivity:'base'}) * currentSort.dir;
+      });
+      renderTable(currentRecords);
+    }
+
+    function parseNumberLike(x) {
+      if (x === null || x === undefined) return NaN;
+      const s = String(x).trim().replace(/\s+/g,'');
+      // tens to handle things like "379,9" or "1.234,56" or "1,234.56"
+      // Heuristics: if both '.' and ',' exist, assume '.' thousands and ',' decimals -> remove dots, replace comma with dot
+      // if only comma exists -> replace comma with dot
+      // if only dot exists -> use as-is
+      try {
+        if (s.includes('.') && s.includes(',')) {
+          return Number(s.replace(/\./g,'').replace(',', '.'));
+        } else if (s.includes(',')) {
+          return Number(s.replace(',', '.'));
+        } else {
+          return Number(s);
+        }
+      } catch(e){ return NaN; }
+    }
+
+    // CSV download
+    function downloadCSV() {
+      if (!currentRecords || currentRecords.length === 0) return;
+      const cols = Object.keys(currentRecords.reduce((acc, r) => Object.assign(acc, r), {}));
+      const rows = [cols];
+      const q = filterInput.value.trim().toLowerCase();
+      const filtered = currentRecords.filter(r => {
+        if (!q) return true;
+        return Object.values(r).some(v => String(v).toLowerCase().includes(q));
+      });
+      for (const r of filtered) {
+        rows.push(cols.map(c => csvSafe(String(r[c] ?? ''))));
+      }
+      const csv = rows.map(r => r.join(',')).join('\n');
+      const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = (catalogSelect.value ? (catalogSelect.value + '_registros.csv') : 'registros.csv');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function csvSafe(cell) {
+      if (cell.includes('"') || cell.includes(',') || cell.includes('\n')) {
+        return '"' + cell.replaceAll('"','""') + '"';
+      }
+      return cell;
+    }
+
+    // helpers
+    function debounce(fn, wait=220) {
+      let t;
+      return (...args) => { clearTimeout(t); t = setTimeout(()=>fn(...args), wait); };
+    }
+
+    filterInput.addEventListener('input', debounce(() => {
+      renderTable(currentRecords);
+      downloadCsv.disabled = !(currentRecords && currentRecords.length > 0);
+    }, 180));
+
+    catalogSelect.addEventListener('change', () => {
+      const val = catalogSelect.value;
+      fetchRecordsForCatalog(val);
+    });
+
+    reloadBtn.addEventListener('click', () => fetchCatalogs());
+
+    downloadCsv.addEventListener('click', downloadCSV);
+
+    // inicializar
+    (function init() {
+      setStatus('Iniciando...');
+      // intentar cargar catálogos
+      fetchCatalogs();
+    })();
+  </script>
+</body>
+</html>
